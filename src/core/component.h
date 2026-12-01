@@ -27,7 +27,7 @@ public:
 
     virtual QJsonObject toJson() const = 0;
 
-    void setID(const QString& compIDParam) { id = compIDParam; }
+    virtual void setID(const QString& compIDParam) { id = compIDParam; }
     virtual QString getID() const { return id; }
     ComponentType getType() const { return type; }
 

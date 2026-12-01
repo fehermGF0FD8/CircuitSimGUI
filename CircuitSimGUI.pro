@@ -30,12 +30,15 @@ SOURCES += \
     src/gui/circuitview.cpp \
     main.cpp \
     src/gui/mainwindow.cpp \
-    src/core/entities/resistor.cpp
+    src/core/entities/resistor.cpp \
+    src/gui/parameterdialog.cpp \
+    src/gui/parameterrow.cpp
 
 HEADERS += \
     src/core/autorouter.h \
     src/core/circuit.h \
     src/core/component.h \
+    src/core/componentparameter.h \
     src/core/entities/entities.h \
     src/core/graphics/componentpainter.h \
     src/core/componenttype.h \
@@ -55,10 +58,14 @@ HEADERS += \
     src/core/builtincomponent.h \
     src/gui/circuitview.h \
     src/gui/mainwindow.h \
-    src/core/entities/resistor.h
+    src/core/entities/resistor.h \
+    src/gui/parameterdialog.h \
+    src/gui/parameterrow.h
 
 FORMS += \
-    forms/mainwindow.ui
+    forms/mainwindow.ui \
+    forms/parameterdialog.ui \
+    forms/parameterrow.ui
 
 # Default rules for deployment.
 qnx: target.path = /tmp/$${TARGET}/bin

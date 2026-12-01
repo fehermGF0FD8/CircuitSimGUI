@@ -12,9 +12,11 @@
 #include <memory>
 
 class AutoRouter;
+class BuiltInComponent;
 class Circuit;
 class IDmanager;
 class QContextMenuEvent;
+class QEvent;
 class QKeyEvent;
 class QMouseEvent;
 class QPainter;
@@ -33,7 +35,7 @@ public:
     Circuit* getCircuitModel() const {return circuitModel;}
 
     enum ViewMode {PlaceMode, WireMode};
-    void setViewMode(ViewMode mode) {currentMode = mode;}
+    void setViewMode(ViewMode mode);
 
     void addComponentAt(ComponentType type, const QPointF& position);
     void addNodeAt(NodeType type, const QPointF& position);
@@ -63,11 +65,16 @@ protected:
     // Manages and displays the context menu at the cursor position
     void contextMenuEvent(QContextMenuEvent* event) override;
 
+    bool viewportEvent(QEvent* event) override;
+
 private:
     Circuit* circuitModel = nullptr;
     QPoint contextMenuPosition;
     ViewMode currentMode = PlaceMode;
     Wire* tempWire = nullptr;
+    QHash<QGraphicsItem*, QPointF> dragStartPositions;
+
+    void cancelWireRouting();
 
     std::unique_ptr<AutoRouter> router;
     bool isRouting = false;
@@ -81,6 +88,9 @@ private:
     QList<Circuit*> availableSubcircuits;
     void removeAndDelWire(Wire* wire);
 
+    BuiltInComponent* findBuiltInComponentAt(const QPoint& viewPos) const;
+    void editComponentParameters(BuiltInComponent* comp);
+
 private slots:
     void addComponent();
     void addNode();
@@ -88,9 +98,11 @@ private slots:
     void rCircuitChanged();
     // only available via context menu currently
     void reassignIDs();
+    void editContextComponent();
 
 signals:
     void mouseMoved(const QPointF& position);
+    void circuitModified();
 };
 
 #endif // CIRCUITVIEW_H

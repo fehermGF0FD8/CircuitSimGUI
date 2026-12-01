@@ -10,6 +10,8 @@ Capacitor::Capacitor(const QString& idParam, QGraphicsItem* parent):
     BuiltInComponent(idParam, ComponentType::Capacitor, parent) {
     addPin(new Pin(QPointF(-40, 0), this));
     addPin(new Pin(QPointF(40, 0), this));
+
+    addParameter("capacitance", "Capacitance", "1u");
 }
 
 QRectF Capacitor::boundingRect() const {

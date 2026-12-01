@@ -10,6 +10,8 @@ Conductance::Conductance(const QString& idParam, QGraphicsItem* parent):
     BuiltInComponent(idParam, ComponentType::Conductance, parent) {
     addPin(new Pin(QPointF(-40, 0), this));
     addPin(new Pin(QPointF(40, 0), this));
+
+    addParameter("conductance", "Conductance", "1m");
 }
 
 QRectF Conductance::boundingRect() const {

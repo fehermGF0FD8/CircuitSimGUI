@@ -10,6 +10,8 @@ Resistor::Resistor(const QString& idParam, QGraphicsItem* parent):
     BuiltInComponent(idParam, ComponentType::Resistor, parent) {
     addPin(new Pin(QPointF(-40, 0), this));
     addPin(new Pin(QPointF(40, 0), this));
+
+    addParameter("resistance", "Resistance", "1k");
 }
 
 QRectF Resistor::boundingRect() const {

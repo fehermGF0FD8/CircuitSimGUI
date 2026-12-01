@@ -82,7 +82,7 @@ void SubcircuitComponent::updatePinsAndGeometry() {
     }
 
     for (Pin* deadPin : existingNodePins.values()) {
-        deadPin->setWire(nullptr);
+        Q_ASSERT(!deadPin->isConnected());
         delete deadPin;
     }
 

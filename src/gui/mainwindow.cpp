@@ -3,6 +3,7 @@
 
 #include "circuit.h"
 #include "circuitview.h"
+#include "networktopology.h"
 #include "projectmanager.h"
 #include "snapping.h"
 #include "subcircuitcomponent.h"
@@ -30,29 +31,19 @@ MainWindow::MainWindow(QWidget *parent)
 {
     ui->setupUi(this);
 
-    this->setWindowTitle("CircuitSimGUI");
+    setWindowTitle("CircuitSimGUI[*]");
+    setWindowModified(false);
 
     QActionGroup *modeGroup = new QActionGroup(this);
     modeGroup->addAction(ui->placeMode);
     modeGroup->addAction(ui->wireMode);
     modeGroup->setExclusive(true);
 
-    ui->placeMode->setEnabled(false);
-    ui->wireMode->setEnabled(false);
-
-    ui->placeMode->setChecked(false);
-    ui->wireMode->setChecked(false);
-
-    // Safety lock: Force the QStackedWidget to the welcome screen on startup,
-    // overriding the last saved state from Qt Designer.
-    ui->stackedWidget->setCurrentIndex(0);
-
-    // Safety lock 2: Ensure the workspace has exactly 0 tabs on startup
+    ui->stackedWidget->setCurrentWidget(ui->page);
     ui->tabWidget->clear();
 
-    ui->dockWidget->setVisible(false);
-
     setupConnections();
+    syncUiState();
 }
 
 MainWindow::~MainWindow() {
@@ -60,42 +51,32 @@ MainWindow::~MainWindow() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
-    if (ui->tabWidget->count() == 0) {
-        event->accept();
+    if (!confirmSaveOrDiscardOpenProject(tr("Exit Application"))) {
+        event->ignore();
         return;
     }
 
-    QMessageBox::StandardButton reply;
-    reply = QMessageBox::warning(this, "Exit Application",
-                                 "Are you sure you want to exit?\nPlease make sure you have saved all open circuits!",
-                                 QMessageBox::Yes | QMessageBox::No);
-
-    if (reply == QMessageBox::Yes) {
-        event->accept();
-    }
-    else {
-        event->ignore();
-    }
+    event->accept();
 }
 
-// !!!
 void MainWindow::setupConnections() {
+    // File menu
     connect(ui->newProject, &QAction::triggered, this, &MainWindow::createNewProject);
     connect(ui->saveProject, &QAction::triggered, this, &MainWindow::saveProject);
     connect(ui->loadProject, &QAction::triggered, this, &MainWindow::loadProject);
-
-
-    connect(ui->newCircuitOrSubcircuit,
-            &QAction::triggered,
-            this,
-            &MainWindow::addCircuit);
-
-
+    connect(ui->closeProject, &QAction::triggered, this, &MainWindow::closeProject);
     connect(ui->exitApplication, &QAction::triggered, this, &MainWindow::quitApp);
+
+    // Add menu & component library
+    connect(ui->newCircuitOrSubcircuit, &QAction::triggered, this, &MainWindow::addCircuit);
+    connect(ui->listWidget, &QListWidget::itemDoubleClicked, this, &MainWindow::compLibItemDoubleClicked);
+
+    // Workspace & tabs
     connect(ui->stackedWidget, &QStackedWidget::currentChanged, this, &MainWindow::syncUiState);
     connect(ui->tabWidget, &QTabWidget::currentChanged, this, &MainWindow::syncUiState);
     connect(ui->tabWidget, &QTabWidget::tabCloseRequested, this, &MainWindow::closeTab);
-    connect(ui->listWidget, &QListWidget::itemDoubleClicked, this, &MainWindow::compLibItemDoubleClicked);
+
+    // View modes
     connect(ui->placeMode, &QAction::toggled, this, &MainWindow::syncUiState);
     connect(ui->wireMode, &QAction::toggled, this, &MainWindow::syncUiState);
 }
@@ -116,141 +97,211 @@ void MainWindow::clearWorkspace() {
     for (Circuit* c : getAllOpenCircuits()) {
         c->disconnect();
     }
+
+    QList<QWidget*> tabsToDelete;
     while (ui->tabWidget->count() > 0) {
         QWidget* w = ui->tabWidget->widget(0);
         ui->tabWidget->removeTab(0);
+        tabsToDelete.append(w);
+    }
+
+    for (QWidget* w : tabsToDelete) {
         delete w;
     }
+
     syncUiState();
+    setWindowModified(false);
 }
 
-/*
- * TODO:
- * createNewProject currently just opens the workspace with a blank tab;
- * folder management is not implemented yet
- */
-void MainWindow::createNewProject() {
-    // Switch to the workspace view (index 1 contains the QTabWidget)
-    ui->stackedWidget->setCurrentIndex(1);
+bool MainWindow::confirmSaveOrDiscardOpenProject(const QString& dialogTitle) {
+    if (ui->tabWidget->count() == 0 || !isWindowModified()) {
+        return true;
+    }
 
-    syncUiState();
+    QMessageBox::StandardButton reply = QMessageBox::warning(
+        this,
+        dialogTitle,
+        tr("A project is currently open with active tabs.\n"
+           "Do you want to save the current project before closing all open tabs?"),
+        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
+        QMessageBox::Save
+        );
+
+    if (reply == QMessageBox::Cancel) {
+        return false;
+    }
+    if (reply == QMessageBox::Save) {
+        return saveProject();
+    }
+    return reply == QMessageBox::Discard;
+}
+
+void MainWindow::markProjectModified() {
+    setWindowModified(true);
+}
+
+void MainWindow::createNewProject() {
+    if (!confirmSaveOrDiscardOpenProject(tr("New Project"))) return;
+
+    clearWorkspace();
+
+    ui->stackedWidget->setCurrentWidget(ui->page_2);
 
     if (ui->tabWidget->count() == 0) {
-        MainWindow::addCircuit();
+        addCircuit();
     }
+
+    if (ui->tabWidget->count() == 0) {
+        ui->stackedWidget->setCurrentWidget(ui->page);
+    }
+
+    setWindowModified(false);
 }
 
-/*
- * TODO:
- * this action saves a single circuit document currently;
- * the user must manually save all related circuits into the same directory
- */
-void MainWindow::saveProject() {
+bool MainWindow::saveProject() {
     const QList<Circuit*> circuits = getAllOpenCircuits();
-    if (circuits.isEmpty()) return;
+    if (circuits.isEmpty()) return false;
 
     QString savePath = QFileDialog::getSaveFileName(
         this, tr("Save Project"), "project.json", tr("JSON files (*.json)"));
-    if (savePath.isEmpty()) return;
+    if (savePath.isEmpty()) return false;
 
-    ProjectManager::saveProject(circuits, savePath);
+    if (!ProjectManager::saveProject(circuits, savePath)) {
+        QMessageBox::critical(
+            this,
+            tr("Save Error"),
+            tr("Failed to save the project to:\n%1").arg(savePath)
+        );
+        return false;
+    }
+
+    setWindowModified(false);
+
+    const QStringList warnings = NetworkTopology::collectFloatingWarnings(circuits);
+    if (!warnings.isEmpty()) {
+        QMessageBox::warning(
+            this,
+            tr("Floating Network Elements"),
+            tr("The project has been saved, but the following connectivity issues were found:\n\n%1")
+                .arg(warnings.join("\n"))
+        );
+    }
+
+    return true;
 }
 
 void MainWindow::setupNewTab(CircuitView* view, const QString& tabName) {
-    int index = ui->tabWidget->addTab(view, tabName);
+    if (!view) return;
+
+    const int index = ui->tabWidget->addTab(view, tabName);
     ui->tabWidget->setCurrentIndex(index);
 
-    syncUiState();
     ui->placeMode->setChecked(true);
     syncUiState();
 
     connect(view, &CircuitView::mouseMoved, this, &MainWindow::updateCursorInfo);
-    connect(view->getCircuitModel(), &Circuit::extNodesChanged,
-            this, &MainWindow::refreshSubcircuitLists);
-    refreshSubcircuitLists();
+    connect(view, &CircuitView::circuitModified, this, &MainWindow::markProjectModified);
+
+    if (Circuit* model = view->getCircuitModel()) {
+        connect(model, &Circuit::extNodesChanged, this, &MainWindow::refreshSubcircuitLists);
+        connect(model, &Circuit::modified, this, &MainWindow::markProjectModified);
+    }
 }
 
-/*
- * TODO:
- * currently loading a single .json file into a new tab;
- * the action does not handle automatic workspace cleanup or multi-file project loading;
- * cross-directory files can be opened side-by-side
- */
 void MainWindow::loadProject() {
+    if (!confirmSaveOrDiscardOpenProject(tr("Load Project"))) {
+        return;
+    }
+
     QString loadPath = QFileDialog::getOpenFileName(
         this, tr("Load Project"), "", tr("JSON files (*.json)"));
     if (loadPath.isEmpty()) return;
 
     const QList<Circuit*> loadedCircuits = ProjectManager::loadProject(loadPath);
-    if (loadedCircuits.isEmpty()) return;
+    if (loadedCircuits.isEmpty()) {
+        QMessageBox::warning(
+            this,
+            tr("Load Failed"),
+            tr("Could not load any circuits from the selected file:\n%1").arg(loadPath)
+        );
+        return;
+    }
 
     clearWorkspace();
-    ui->stackedWidget->setCurrentIndex(1);
+    ui->stackedWidget->setCurrentWidget(ui->page_2);
 
     for (Circuit* c : loadedCircuits) {
         CircuitView* circuitView = new CircuitView(c, ui->tabWidget);
         setupNewTab(circuitView, c->getName());
     }
-    refreshSubcircuitLists();
+    setWindowModified(false);
+}
+
+void MainWindow::closeProject() {
+    if(!confirmSaveOrDiscardOpenProject(tr("Close Project"))) {
+        return;
+    }
+    clearWorkspace();
+    ui->stackedWidget->setCurrentWidget(ui->page);
 }
 
 void MainWindow::addCircuit() {
-    bool ok = false;
-    QString circuitName = QInputDialog::getText(
-        this, tr("New Circuit/Subcircuit"), tr("Circuit/Subcircuit Name:"), QLineEdit::Normal, QString(), &ok);
-
-    if (!ok) return;
-
-    circuitName = circuitName.trimmed();
     const QList<Circuit*> existing = getAllOpenCircuits();
+    static const QSet<QString> reservedPrefixes = {
+        "R", "G", "C", "I", "V", "N", "B", "X", "Y", "A", "O"
+    };
 
-    if (circuitName.isEmpty()) {
-        int idx = 1;
-        do {
-            circuitName = QString("Unnamed_%1").arg(idx++);
-        } while (std::any_of(existing.begin(), existing.end(),
-                             [&](Circuit* c) { return c->getName() == circuitName; }));
-    }
-    else {
-        static const QSet<QString> reservedPrefixes = {
-            "R", "G", "C", "I", "V", "N", "B", "X", "Y", "A", "O"
-        };
+    QString circuitName;
+    while (true) {
+        bool ok = false;
+        circuitName = QInputDialog::getText(
+            this, tr("New Circuit/Subcircuit"), tr("Circuit/Subcircuit Name:"),
+            QLineEdit::Normal, circuitName, &ok);
+
+        if (!ok) return;
+
+        circuitName = circuitName.trimmed();
+
+        if (circuitName.isEmpty()) {
+            int idx = 1;
+            do {
+                circuitName = QString("Unnamed_%1").arg(idx++);
+            }
+            while (std::any_of(existing.begin(), existing.end(), [&](Circuit* c) {
+                return c->getName().compare(circuitName, Qt::CaseInsensitive) == 0;
+            }));
+            break;
+        }
+
         if (reservedPrefixes.contains(circuitName.toUpper())) {
             QMessageBox::warning(this, tr("Reserved Name"),
                                  tr("'%1' is a reserved component/node prefix. Choose another name.").arg(circuitName));
-            return;
+            continue;
         }
-        for (Circuit* c : existing) {
-            if (c->getName() == circuitName) {
-                QMessageBox::warning(this, tr("Duplicate Name"),
-                                     tr("A circuit named '%1' already exists in the project.").arg(circuitName));
-                return;
-            }
+
+        const bool isDuplicate = std::any_of(existing.begin(), existing.end(), [&](Circuit* c) {
+            return c->getName().compare(circuitName, Qt::CaseInsensitive) == 0;
+        });
+        if (isDuplicate) {
+            QMessageBox::warning(this, tr("Duplicate Name"),
+                                 tr("A circuit named '%1' already exists in the project.").arg(circuitName));
+            continue;
         }
+
+        break;
     }
 
     Circuit* circuit = new Circuit(circuitName);
     CircuitView* circuitView = new CircuitView(circuit, ui->tabWidget);
     setupNewTab(circuitView, circuitName);
+    setWindowModified(true);
 }
 
-/*
- * TODO:
- * implement "Unsaved Changes" check here;
- * need to add a condition to check if the current project has been modified;
- * in case of being modified, show a warning dialog before allowing the window to close
- */
 void MainWindow::quitApp() {
     // Close the main window (triggers application exit)
     this->close();
 }
 
-/*
- * TODO:
- * implement "Unsaved Changes" check here;
- * need to add a condition to check if the current circuit has been modified;
- * in case of being modified, show a warning dialog before allowing the tab to close
- */
 void MainWindow::closeTab(int index) {
     if (auto* viewToClose = qobject_cast<CircuitView*>(ui->tabWidget->widget(index))) {
         Circuit* target = viewToClose->getCircuitModel();
@@ -278,13 +329,19 @@ void MainWindow::closeTab(int index) {
 
     // Remove the tab visually from the QTabWidget bar
     ui->tabWidget->removeTab(index);
+    setWindowModified(ui->tabWidget->count() > 0);
 
     // Delete the actual widget from memory to prevent memory leaks
     if (tabToClose) {
         tabToClose->deleteLater();
     }
 
-    syncUiState();
+    if (ui->tabWidget->count() == 0) {
+        ui->stackedWidget->setCurrentWidget(ui->page);
+    }
+    else {
+        syncUiState();
+    }
 }
 
 void MainWindow::updateCursorInfo(const QPointF& position) {
@@ -300,38 +357,40 @@ void MainWindow::updateCursorInfo(const QPointF& position) {
 }
 
 void MainWindow::syncUiState() {
-    bool inWorkspaceView = (ui->stackedWidget->currentIndex() == 1);
-    bool hasActiveTabs = (ui->tabWidget->count() > 0);
-    bool isPlaceModeActive = ui->placeMode->isChecked();
+    const bool inWorkspaceView = (ui->stackedWidget->currentWidget() == ui->page_2);
+    const bool hasActiveTabs = (ui->tabWidget->count() > 0);
+    CircuitView* currentView = hasActiveTabs ? qobject_cast<CircuitView*>(ui->tabWidget->currentWidget())
+                                             : nullptr;
+    const bool isCircuitTabActive = (inWorkspaceView && currentView != nullptr);
+    const bool isPlaceModeActive = ui->placeMode->isChecked();
 
-    ui->dockWidget->setVisible(inWorkspaceView && hasActiveTabs && isPlaceModeActive);
+    ui->dockWidget->setVisible(isCircuitTabActive && isPlaceModeActive);
 
-    ui->saveProject->setEnabled(inWorkspaceView);
-    ui->exportProject->setEnabled(inWorkspaceView);
+    ui->saveProject->setEnabled(inWorkspaceView && hasActiveTabs);
+    ui->exportProject->setEnabled(inWorkspaceView && hasActiveTabs);
+    ui->closeProject->setEnabled(inWorkspaceView && hasActiveTabs);
     ui->newCircuitOrSubcircuit->setEnabled(inWorkspaceView);
     ui->newController->setEnabled(inWorkspaceView);
 
-    ui->placeMode->setEnabled(hasActiveTabs);
-    ui->wireMode->setEnabled(hasActiveTabs);
+    const QList<QAction*> toolbarActions = ui->toolBar->actions();
+    const int placeIdx = toolbarActions.indexOf(ui->placeMode);
+    if (placeIdx > 0 && toolbarActions[placeIdx - 1]->isSeparator()) {
+        toolbarActions[placeIdx - 1]->setVisible(isCircuitTabActive);
+    }
 
-    if (!hasActiveTabs) {
-        ui->placeMode->setChecked(false);
-        ui->wireMode->setChecked(false);
+    ui->placeMode->setVisible(isCircuitTabActive);
+    ui->wireMode->setVisible(isCircuitTabActive);
+    ui->placeMode->setEnabled(isCircuitTabActive);
+    ui->wireMode->setEnabled(isCircuitTabActive);
 
+    if (isCircuitTabActive) {
+        currentView->setViewMode(isPlaceModeActive ? CircuitView::PlaceMode
+                                                   : CircuitView::WireMode);
+    }
+    else {
         statusBar()->clearMessage();
     }
 
-    if (hasActiveTabs) {
-        CircuitView* currentView = qobject_cast<CircuitView*>(ui->tabWidget->currentWidget());
-
-        if (currentView) {
-            if (isPlaceModeActive) {
-                currentView->setViewMode(CircuitView::PlaceMode);
-            } else {
-                currentView->setViewMode(CircuitView::WireMode);
-            }
-        }
-    }
     refreshSubcircuitLists();
 }
 

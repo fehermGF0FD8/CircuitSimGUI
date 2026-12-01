@@ -3,18 +3,22 @@
 #include "entities.h"
 
 #include "autorouter.h"
+#include "builtincomponent.h"
 #include "circuit.h"
 #include "networktopology.h"
 #include "node.h"
 #include "nodetype.h"
+#include "parameterdialog.h"
 #include "pin.h"
 #include "snapping.h"
 #include "wire.h"
 
 #include <QAction>
 #include <QContextMenuEvent>
+#include <QEvent>
 #include <QGraphicsItem>
 #include <QGraphicsScene>
+#include <QHelpEvent>
 #include <QKeyEvent>
 #include <QList>
 #include <QMenu>
@@ -22,6 +26,7 @@
 #include <QPainter>
 #include <QPen>
 #include <QStringList>
+#include <QToolTip>
 #include <QVector>
 #include <QWheelEvent>
 #include <QtMath>
@@ -50,15 +55,20 @@ bool compareByID(T* a, T* b) {
 }
 
 template <typename T>
-void reassignListIDs(QList<T*>& items, const QString& prefix, IDmanager& idManager) {
+bool reassignListIDs(QList<T*>& items, const QString& prefix, IDmanager& idManager) {
     std::sort(items.begin(), items.end(), compareByID<T>);
 
     idManager.resetPrefix(prefix);
+    bool changed = false;
 
     for (T* item : items) {
         QString newID = idManager.getNextID(prefix);
-        item->setID(newID);
+        if (item->getID() != newID) {
+            item->setID(newID);
+            changed = true;
+        }
     }
+    return changed;
 }
 
 CircuitView::CircuitView(Circuit* circuit, QWidget* parent):
@@ -106,7 +116,9 @@ CircuitView::CircuitView(Circuit* circuit, QWidget* parent):
 }
 
 CircuitView::~CircuitView() {
+    cancelWireRouting();
     delete circuitModel;
+    circuitModel = nullptr;
 }
 
 void CircuitView::wheelEvent(QWheelEvent* event) {
@@ -231,6 +243,23 @@ void CircuitView::mousePressEvent(QMouseEvent* event) {
                 isInvalidConnection = true;
             }
 
+            // X <=/=> A,B
+            if (!isInvalidConnection) {
+                Pin* wirePin = clickedPin ? clickedPin : tempWire->getStartPin();
+                Node* wireNode = clickedNode ? clickedNode : tempWire->getStartNode();
+
+                if (wirePin && wireNode &&
+                    (wireNode->getType() == NodeType::A || wireNode->getType() == NodeType::B))
+                {
+                    if (auto* subComp = dynamic_cast<SubcircuitComponent*>(wirePin->parentItem())) {
+                        Node* mappedNode = subComp->getMappedNode(wirePin);
+                        if (mappedNode && mappedNode->getType() == NodeType::X) {
+                            isInvalidConnection = true;
+                        }
+                    }
+                }
+            }
+
             if (isInvalidConnection) {
                 scene()->removeItem(tempWire);
                 delete tempWire;
@@ -310,11 +339,18 @@ void CircuitView::mousePressEvent(QMouseEvent* event) {
         if (clickedItem && clickedItem->parentItem()) {
             clickedItem = clickedItem->parentItem();
         }
+
+        QGraphicsView::mousePressEvent(event);
+
         if (clickedItem && (dynamic_cast<Component*>(clickedItem) || dynamic_cast<Node*>(clickedItem))) {
             isTransforming = true;
-            collectAndHideWires(clickedItem);
+            affectedWires.clear();
+            dragStartPositions.clear();
+            for (QGraphicsItem* selected : scene()->selectedItems()) {
+                dragStartPositions.insert(selected, selected->pos());
+                collectAndHideWires(selected);
+            }
         }
-        QGraphicsView::mousePressEvent(event);
     }
     else {
         QGraphicsView::mousePressEvent(event);
@@ -328,7 +364,21 @@ void CircuitView::mouseReleaseEvent(QMouseEvent* event) {
     QGraphicsView::mouseReleaseEvent(event);
     if (isTransforming) {
         isTransforming = false;
+
+        bool actuallyMoved = false;
+        for (QGraphicsItem* selected : scene()->selectedItems()) {
+            if (dragStartPositions.contains(selected) &&
+                dragStartPositions.value(selected) != selected->pos()) {
+                actuallyMoved = true;
+                break;
+            }
+        }
+        dragStartPositions.clear();
+
         rerouteAffectedWires();
+        if (actuallyMoved) {
+            emit circuitModified();
+        }
     }
 }
 
@@ -366,9 +416,16 @@ void CircuitView::mouseMoveEvent(QMouseEvent* event) {
     QGraphicsView::mouseMoveEvent(event);
 }
 
-void CircuitView::mouseDoubleClickEvent(QMouseEvent *event) {
-    if (event->button() == Qt::LeftButton && currentMode == WireMode) {
-        return;
+void CircuitView::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton) {
+        if (currentMode == WireMode) {
+            return;
+        }
+        if (BuiltInComponent* comp = findBuiltInComponentAt(event->pos())) {
+            editComponentParameters(comp);
+            event->accept();
+            return;
+        }
     }
     QGraphicsView::mouseDoubleClickEvent(event);
 }
@@ -379,81 +436,69 @@ void CircuitView::keyPressEvent(QKeyEvent* event) {
         return;
     }
     if (event->key() == Qt::Key_R) {
-        for (QGraphicsItem* item : this->scene()->selectedItems()) {
+        const QList<QGraphicsItem*> selectedItems = this->scene()->selectedItems();
+        if (selectedItems.isEmpty()) return;
+
+        affectedWires.clear();
+        for (QGraphicsItem* item : selectedItems) {
             collectAndHideWires(item);
         }
-        for (QGraphicsItem* item : this->scene()->selectedItems()) {
+        for (QGraphicsItem* item : selectedItems) {
             item->setRotation(item->rotation() == 0 ? 90 : 0);
         }
         rerouteAffectedWires();
+        emit circuitModified();
+    }
+    else if (event->key() == Qt::Key_Escape && isRouting) {
+        cancelWireRouting();
+        return;
     }
     else if (event->key() == Qt::Key_Delete) {
-        const QList<QGraphicsItem*> itemsList = this->scene()->selectedItems();
-        for (QGraphicsItem* item : itemsList) {
-            Pin* pin = dynamic_cast<Pin*>(item);
-            Node* node = dynamic_cast<Node*>(item);
-            Wire* wire = dynamic_cast<Wire*>(item);
-            Component* component = dynamic_cast<Component*>(item);
+        cancelWireRouting();
 
-            if (pin) {
-                continue;
-            }
-            else if (node) {
-                QList<Node*> neighborsToUpdate;
-                for (Wire* connectedWire : node->getWires()) {
-                    if (connectedWire->getStartNode() && connectedWire->getStartNode() != node) {
-                        neighborsToUpdate.append(connectedWire->getStartNode());
-                    }
-                    else if (connectedWire->getEndNode() && connectedWire->getEndNode() != node) {
-                        neighborsToUpdate.append(connectedWire->getEndNode());
-                    }
-                    circuitModel->removeWire(connectedWire);
-                }
-                scene()->removeItem(item);
-                // !!!
-                circuitModel->removeNode(node);
-                delete item;
-                for (Node* neighbor : neighborsToUpdate) {
-                    if (!itemsList.contains(neighbor)) {
-                        NetworkTopology::updateNetworkNames(neighbor);
-                    }
-                }
-                continue;
-            }
-            else if (wire) {
-                Node* startNode = wire->getStartNode();
-                Node* endNode = wire->getEndNode();
+        QList<Wire*> wiresToDelete;
+        QList<Node*> nodesToDelete;
+        QList<Component*> compsToDelete;
 
-                scene()->removeItem(item);
-                // !!!
-                circuitModel->removeWire(wire);
-                delete item;
+        for (QGraphicsItem* item : scene()->selectedItems()) {
+            if (auto* w = dynamic_cast<Wire*>(item)) wiresToDelete.append(w);
+            else if (auto* n = dynamic_cast<Node*>(item)) nodesToDelete.append(n);
+            else if (auto* c = dynamic_cast<Component*>(item)) compsToDelete.append(c);
+        }
 
-                if (startNode) {
-                    NetworkTopology::updateNetworkNames(startNode);
-                }
-                if (endNode) {
-                    NetworkTopology::updateNetworkNames(endNode);
-                }
+        for (Wire* wire: wiresToDelete) {
+            removeAndDelWire(wire);
+        }
 
-                continue;
-            }
-            else if (component) {
-                // !!!
-                for (Pin* componentPin : component->getPins()) {
-                    if (Wire* pinWire = componentPin->getWire()) {
-                        circuitModel->removeWire(pinWire);
-                    }
+        for (Node* node : nodesToDelete) {
+            QList<Node*> neighborsToUpdate;
+            for (Wire* connectedWire : node->getWires()) {
+                Node* other = (connectedWire->getStartNode() == node)
+                            ? connectedWire->getEndNode()
+                            : connectedWire->getStartNode();
+                if (other && !nodesToDelete.contains(other)) {
+                    neighborsToUpdate.append(other);
                 }
-                scene()->removeItem(item);
-                // !!!
-                circuitModel->removeComponent(component);
-                delete item;
+                circuitModel->removeWire(connectedWire);
             }
-            else {
-                scene()->removeItem(item);
-                delete item;
+            scene()->removeItem(node);
+            circuitModel->removeNode(node);
+            delete node;
+
+            for (Node* neighbor : neighborsToUpdate) {
+                NetworkTopology::updateNetworkNames(neighbor);
             }
+        }
+
+        for (Component* component : compsToDelete) {
+            for (Pin* componentPin : component->getPins()) {
+                if (Wire* pinWire = componentPin->getWire()) {
+                    circuitModel->removeWire(pinWire);
+                }
+            }
+            scene()->removeItem(component);
+            circuitModel->removeComponent(component);
+            delete component;
         }
     }
     else {
@@ -470,6 +515,15 @@ void CircuitView::contextMenuEvent(QContextMenuEvent* event) {
     contextMenuPosition = event->pos();
 
     QMenu contextMenu(this);
+    if (BuiltInComponent* clickedComp = findBuiltInComponentAt(event->pos())) {
+        if (scene() && !clickedComp->isSelected()) {
+            scene()->clearSelection();
+            clickedComp->setSelected(true);
+        }
+        QAction* actionEditParams = contextMenu.addAction("Edit Parameters");
+        connect(actionEditParams, &QAction::triggered, this, &CircuitView::editContextComponent);
+        contextMenu.addSeparator();
+    }
     QMenu* addMenu = contextMenu.addMenu("Add");
     QMenu* subcircuitMenu = addMenu->addMenu("Subcircuit");
     QMenu* builtInComponentMenu = addMenu->addMenu("Built-in Component");
@@ -534,6 +588,52 @@ void CircuitView::contextMenuEvent(QContextMenuEvent* event) {
     connect(actionReassignIDs, &QAction::triggered, this, &CircuitView::reassignIDs);
 
     contextMenu.exec(event->globalPos());
+}
+
+bool CircuitView::viewportEvent(QEvent* event) {
+    if (event->type() == QEvent::ToolTip) {
+        if (isRouting) {
+            QToolTip::hideText();
+            event->ignore();
+            return true;
+        }
+
+        auto* helpEvent = static_cast<QHelpEvent*>(event);
+        QGraphicsItem* tooltipItem = nullptr;
+
+        const QList<QGraphicsItem*> itemsUnderCursor = items(helpEvent->pos());
+        for (QGraphicsItem* item : itemsUnderCursor) {
+            if (!item) continue;
+            if (!item->toolTip().isEmpty()) {
+                tooltipItem = item;
+                break;
+            }
+            if (item->parentItem() && !item->parentItem()->toolTip().isEmpty()) {
+                tooltipItem = item->parentItem();
+                break;
+            }
+        }
+
+        if (tooltipItem) {
+            const QRect itemRect = mapFromScene(tooltipItem->sceneBoundingRect()).boundingRect();
+            const int displayDurationMs = 3600 * 1000;
+            QToolTip::showText(helpEvent->globalPos(), tooltipItem->toolTip(),
+                               viewport(), itemRect, displayDurationMs);
+        } else {
+            QToolTip::hideText();
+            event->ignore();
+        }
+        return true;
+    }
+
+    return QGraphicsView::viewportEvent(event);
+}
+
+void CircuitView::setViewMode(ViewMode mode) {
+    if (currentMode == WireMode && mode != WireMode) {
+        cancelWireRouting();
+    }
+    currentMode = mode;
 }
 
 void CircuitView::addSubcircuit() {
@@ -616,12 +716,10 @@ void CircuitView::addComponentAt(ComponentType type, const QPointF& position) {
     }
 
     if (newComponent) {
-        // !!!
         QString newCompID = circuitModel->getIdManager().getNextID(prefix);
         newComponent->setID(newCompID);
 
         scene()->addItem(newComponent);
-        // !!!
         circuitModel->addComponent(newComponent);
         newComponent->setPos(position);
     }
@@ -698,24 +796,26 @@ void CircuitView::reassignIDs() {
     QList<Node*> aNodes = filterByPrefix(allNodes, "A");
     QList<Node*> oNodes = filterByPrefix(allNodes, "O");
 
+    bool anyChanged = false;
 
-    // !!!
-    reassignListIDs(resistors, "R", circuitModel->getIdManager());
-    reassignListIDs(conductances, "G", circuitModel->getIdManager());
-    reassignListIDs(capacitors, "C", circuitModel->getIdManager());
-    reassignListIDs(currentSources, "I", circuitModel->getIdManager());
-    reassignListIDs(voltageSources, "V", circuitModel->getIdManager());
+    if(reassignListIDs(resistors, "R", circuitModel->getIdManager())) anyChanged = true;
+    if(reassignListIDs(conductances, "G", circuitModel->getIdManager())) anyChanged = true;
+    if(reassignListIDs(capacitors, "C", circuitModel->getIdManager())) anyChanged = true;
+    if(reassignListIDs(currentSources, "I", circuitModel->getIdManager())) anyChanged = true;
+    if(reassignListIDs(voltageSources, "V", circuitModel->getIdManager())) anyChanged = true;
 
     for (auto [subName, subList] : subGroups.asKeyValueRange()) {
-        reassignListIDs(subList, subName, circuitModel->getIdManager());
+        if(reassignListIDs(subList, subName, circuitModel->getIdManager())) anyChanged = true;
     }
 
-    reassignListIDs(nNodes, "N", circuitModel->getIdManager());
-    reassignListIDs(bNodes, "B", circuitModel->getIdManager());
-    reassignListIDs(xNodes, "X", circuitModel->getIdManager());
-    reassignListIDs(yNodes, "Y", circuitModel->getIdManager());
-    reassignListIDs(aNodes, "A", circuitModel->getIdManager());
-    reassignListIDs(oNodes, "O", circuitModel->getIdManager());
+    if(reassignListIDs(nNodes, "N", circuitModel->getIdManager())) anyChanged = true;
+    if(reassignListIDs(bNodes, "B", circuitModel->getIdManager())) anyChanged = true;
+    if(reassignListIDs(xNodes, "X", circuitModel->getIdManager())) anyChanged = true;
+    if(reassignListIDs(yNodes, "Y", circuitModel->getIdManager())) anyChanged = true;
+    if(reassignListIDs(aNodes, "A", circuitModel->getIdManager())) anyChanged = true;
+    if(reassignListIDs(oNodes, "O", circuitModel->getIdManager())) anyChanged = true;
+
+    if (!anyChanged) return;
 
     for (Node* node: std::as_const(allNodes)) {
         if (node) {
@@ -724,17 +824,27 @@ void CircuitView::reassignIDs() {
     }
 
     circuitModel->notifyExtNodesChanged();
-
     scene()->update();
+    emit circuitModified();
+}
+
+void CircuitView::cancelWireRouting() {
+    if (tempWire) {
+        if (scene()) {
+            scene()->removeItem(tempWire);
+        }
+        delete tempWire;
+        tempWire = nullptr;
+    }
+    isRouting = false;
 }
 
 void CircuitView::collectAndHideWires(QGraphicsItem* item) {
-    if (!item) return;
-
-    affectedWires.clear();
+    if (!item || !scene()) return;
 
     for (QGraphicsItem* sceneItem : scene()->items()) {
         if (Wire* wire = dynamic_cast<Wire*>(sceneItem)) {
+            if (affectedWires.contains(wire)) continue;
             bool isConnected = false;
 
             if (Component* comp = dynamic_cast<Component*>(item)) {
@@ -766,7 +876,7 @@ void CircuitView::rerouteAffectedWires() {
     // invokes updateObstacleMap()
     router->initRouting();
 
-    for (Wire* wire : affectedWires) {
+    for (Wire* wire : std::as_const(affectedWires)) {
         QPointF startPos = wire->getStartPin() ? wire->getStartPin()->scenePos() : wire->getStartNode()->scenePos();
         Direction startPED = wire->getStartPin() ? router->getPinExitDirection(wire->getStartPin()) : Direction::None;
 
@@ -780,19 +890,7 @@ void CircuitView::rerouteAffectedWires() {
             wire->show();
         }
         else {
-            Node* startNode = wire->getStartNode();
-            Node* endNode = wire->getEndNode();
-
-            scene()->removeItem(wire);
-            // circuitModel->removeWire(wire);
-            delete wire;
-
-            if (startNode) {
-                NetworkTopology::updateNetworkNames(startNode);
-            }
-            if (endNode) {
-                NetworkTopology::updateNetworkNames(endNode);
-            }
+            removeAndDelWire(wire);
         }
     }
     affectedWires.clear();
@@ -809,6 +907,40 @@ void CircuitView::removeAndDelWire(Wire* wire) {
 
     if (startNode) NetworkTopology::updateNetworkNames(startNode);
     if (endNode) NetworkTopology::updateNetworkNames(endNode);
+}
+
+BuiltInComponent* CircuitView::findBuiltInComponentAt(const QPoint& viewPos) const {
+    const QList<QGraphicsItem*> itemsUnderCursor = items(viewPos);
+    for (QGraphicsItem* item : itemsUnderCursor) {
+        if (!item) continue;
+
+        if (auto* builtIn = dynamic_cast<BuiltInComponent*>(item)) {
+            return builtIn;
+        }
+        if (auto* parentBuiltIn = dynamic_cast<BuiltInComponent*>(item->parentItem())) {
+            return parentBuiltIn;
+        }
+    }
+    return nullptr;
+}
+
+void CircuitView::editComponentParameters(BuiltInComponent* comp) {
+    if (!comp || !circuitModel) return;
+
+    ParameterDialog dialog(comp, circuitModel->getNodes(), this);
+    if (dialog.exec() == QDialog::Accepted) {
+        const QList<ComponentParameter> updatedParams = dialog.getUpdatedParameters();
+        if (updatedParams != comp->getParameters()) {
+            comp->setParameters(updatedParams);
+            emit circuitModified();
+        }
+    }
+}
+
+void CircuitView::editContextComponent() {
+    if (BuiltInComponent* comp = findBuiltInComponentAt(contextMenuPosition)) {
+        editComponentParameters(comp);
+    }
 }
 
 void CircuitView::rCircuitChanged() {
@@ -862,3 +994,4 @@ void CircuitView::rCircuitChanged() {
 
     scene()->update();
 }
+

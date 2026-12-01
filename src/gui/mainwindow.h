@@ -34,19 +34,23 @@ private:
 
     // Initializes all signal-slot connections for the UI elements
     void setupConnections();
-
     QList<Circuit*> getAllOpenCircuits() const;
     void clearWorkspace();
+    bool confirmSaveOrDiscardOpenProject(const QString& dialogTitle);
 
 private slots:
+
+    void markProjectModified();
     // Sets up the UI for a new project workspace
     void createNewProject();
-    // !!!
-    void saveProject();
+
+    bool saveProject();
 
     void setupNewTab(CircuitView* view, const QString& tabName);
-    // !!!
+
     void loadProject();
+
+    void closeProject();
     // Opens a dialog to add a new circuit or subcircuit tab
     void addCircuit();
     // Handles the application exit logic

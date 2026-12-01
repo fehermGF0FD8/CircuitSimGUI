@@ -130,10 +130,17 @@ void AutoRouter::updateObstacleMap() {
     // Marking obstacles on the scene
     for (QGraphicsItem* item : scene->items()) {
 
-        // Filtering pins, nodes, already placed wires and startcomp. from obstacleMap
+        // Filtering pins, already placed wires and child items from obstacleMap
         if (item->parentItem() != nullptr) continue;
-        if (dynamic_cast<Node*>(item) != nullptr) continue;
         if (dynamic_cast<Wire*>(item) != nullptr) continue;
+
+        if (Node* node = dynamic_cast<Node*>(item)) {
+            if (sceneBounds.contains(node->scenePos())) {
+                QPoint gridPos = mapToGrid(node->scenePos());
+                obstacleMap[gridPos.x()][gridPos.y()] = true;
+            }
+            continue;
+        }
 
         QRectF rect;
         if (Component* comp = dynamic_cast<Component*>(item)) {

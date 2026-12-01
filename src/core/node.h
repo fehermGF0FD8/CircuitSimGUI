@@ -40,6 +40,7 @@ public:
         if (netName != netNameParam) {
             netName = netNameParam;
             update();
+            emit netNameChanged();
         }
     }
 
@@ -48,6 +49,14 @@ public:
     }
 
     NodeType getType() const {return type;}
+
+    static bool isControlInsideType(NodeType t) {
+        return (t == NodeType::B || t == NodeType::A || t == NodeType::Y);
+    }
+
+    bool isControlInside() const {
+        return isControlInsideType(type);
+    }
 
     void addWire(Wire* wireParam) {
         if (!connectedWires.contains(wireParam)) {
@@ -75,6 +84,9 @@ protected:
     QVariant itemChange(GraphicsItemChange change, const QVariant &value) override;
     void hoverEnterEvent(QGraphicsSceneHoverEvent* event) override;
     void hoverLeaveEvent(QGraphicsSceneHoverEvent* event) override;
+
+signals:
+    void netNameChanged();
 };
 
 #endif // NODE_H

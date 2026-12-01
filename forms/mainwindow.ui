@@ -104,9 +104,10 @@
      <string>File</string>
     </property>
     <addaction name="newProject"/>
-    <addaction name="saveProject"/>
     <addaction name="loadProject"/>
+    <addaction name="saveProject"/>
     <addaction name="exportProject"/>
+    <addaction name="closeProject"/>
     <addaction name="separator"/>
     <addaction name="exitApplication"/>
    </widget>
@@ -140,6 +141,7 @@
    <addaction name="newProject"/>
    <addaction name="loadProject"/>
    <addaction name="saveProject"/>
+   <addaction name="closeProject"/>
    <addaction name="separator"/>
    <addaction name="exportProject"/>
    <addaction name="separator"/>
@@ -340,6 +342,17 @@
    </property>
    <property name="text">
     <string>Wire Mode</string>
+   </property>
+   <property name="menuRole">
+    <enum>QAction::MenuRole::NoRole</enum>
+   </property>
+  </action>
+  <action name="closeProject">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>Close Project</string>
    </property>
    <property name="menuRole">
     <enum>QAction::MenuRole::NoRole</enum>

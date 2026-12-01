@@ -18,6 +18,29 @@ Circuit::Circuit(const QString& name, QObject* parent):
     circuitName(name)
 {}
 
+Circuit::~Circuit() {
+    for (Wire* wire : std::as_const(wires)) {
+        if (wire && !wire->scene()) {
+            delete wire;
+        }
+    }
+    wires.clear();
+
+    for (Node* node : std::as_const(nodes)) {
+        if (node && !node->scene()) {
+            delete node;
+        }
+    }
+    nodes.clear();
+
+    for (Component* comp : std::as_const(components)) {
+        if (comp && !comp->scene()) {
+            delete comp;
+        }
+    }
+    components.clear();
+}
+
 bool Circuit::isExternalNodeType(NodeType nType) {
     return (nType == NodeType::X ||
             nType == NodeType::Y ||
@@ -59,12 +82,14 @@ bool Circuit::dependsOn(const Circuit* rCircuitP) const {
 void Circuit::addComponent(Component* comp) {
     if (comp != nullptr && !components.contains(comp)) {
         components.append(comp);
+        emit modified();
     }
 }
 
 void Circuit::removeComponent(Component* comp) {
     if (comp != nullptr) {
         components.removeOne(comp);
+        emit modified();
     }
 }
 
@@ -74,6 +99,7 @@ void Circuit::addNode(Node* node) {
         if (isExternalNodeType(node->getType())) {
             emit extNodesChanged();
         }
+        emit modified();
     }
 }
 
@@ -83,18 +109,20 @@ void Circuit::removeNode(Node* node) {
         if (isExternalNodeType(node->getType())) {
             emit extNodesChanged();
         }
+        emit modified();
     }
 }
 
 void Circuit::addWire(Wire* wire) {
     if (wire != nullptr && !wires.contains(wire)) {
         wires.append(wire);
+        emit modified();
     }
 }
 
 void Circuit::removeWire(Wire* wire) {
-    if (wire != nullptr) {
-        wires.removeOne(wire);
+    if (wire != nullptr && wires.removeOne(wire)) {
+        emit modified();
     }
 }
 
@@ -307,6 +335,9 @@ void Circuit::loadCompsAndWiresFromJson(const QJsonObject& json,
         if (newComponent) {
             newComponent->setPos(scenePos);
             newComponent->setRotation(rotationAngle);
+            if (auto* builtInComp = dynamic_cast<BuiltInComponent*>(newComponent)) {
+                builtInComp->loadParametersFromJson(compObj, nodeMap);
+            }
             this->addComponent(newComponent);
             compMap[id] = newComponent;
             idManager.registerID(id);
@@ -316,42 +347,60 @@ void Circuit::loadCompsAndWiresFromJson(const QJsonObject& json,
     const QJsonArray wiresArray = json["wires"].toArray();
     for (const QJsonValue& val : wiresArray) {
         QJsonObject wireObj = val.toObject();
-        Wire* newWire = new Wire();
 
+        Node* startNode = nullptr;
+        Pin* startPin = nullptr;
         QJsonObject startObj = wireObj["start"].toObject();
         if (startObj["type"].toString() == "Node") {
-            if (Node* startNode = nodeMap.value(startObj["id"].toString(), nullptr)) {
-                newWire->setStartItem(startNode);
-                newWire->setStartPos(startNode->scenePos());
-                startNode->addWire(newWire);
-            }
-        } else if (startObj["type"].toString() == "Pin") {
+            startNode = nodeMap.value(startObj["id"].toString(), nullptr);
+        }
+        else if (startObj["type"].toString() == "Pin") {
             Component* comp = compMap.value(startObj["componentId"].toString(), nullptr);
             int pinIdx = startObj["pinIndex"].toInt();
             if (comp && pinIdx >= 0 && pinIdx < comp->getPins().size()) {
-                Pin* startPin = comp->getPins()[pinIdx];
-                newWire->setStartItem(startPin);
-                newWire->setStartPos(startPin->scenePos());
-                startPin->setWire(newWire);
+                startPin = comp->getPins()[pinIdx];
             }
         }
 
+        Node* endNode = nullptr;
+        Pin* endPin = nullptr;
         QJsonObject endObj = wireObj["end"].toObject();
         if (endObj["type"].toString() == "Node") {
-            if (Node* endNode = nodeMap.value(endObj["id"].toString(), nullptr)) {
-                newWire->setEndItem(endNode);
-                newWire->setEndPos(endNode->scenePos());
-                endNode->addWire(newWire);
-            }
-        } else if (endObj["type"].toString() == "Pin") {
+            endNode = nodeMap.value(endObj["id"].toString(), nullptr);
+        }
+        else if (endObj["type"].toString() == "Pin") {
             Component* comp = compMap.value(endObj["componentId"].toString(), nullptr);
             int pinIdx = endObj["pinIndex"].toInt();
             if (comp && pinIdx >= 0 && pinIdx < comp->getPins().size()) {
-                Pin* endPin = comp->getPins()[pinIdx];
-                newWire->setEndItem(endPin);
-                newWire->setEndPos(endPin->scenePos());
-                endPin->setWire(newWire);
+                endPin = comp->getPins()[pinIdx];
             }
+        }
+
+        if ((!startNode && !startPin) || (!endNode && !endPin)) {
+            continue;
+        }
+
+        Wire* newWire = new Wire();
+        if (startNode) {
+            newWire->setStartItem(startNode);
+            newWire->setStartPos(startNode->scenePos());
+            startNode->addWire(newWire);
+        }
+        else {
+            newWire->setStartItem(startPin);
+            newWire->setStartPos(startPin->scenePos());
+            startPin->setWire(newWire);
+        }
+
+        if (endNode) {
+            newWire->setEndItem(endNode);
+            newWire->setEndPos(endNode->scenePos());
+            endNode->addWire(newWire);
+        }
+        else {
+            newWire->setEndItem(endPin);
+            newWire->setEndPos(endPin->scenePos());
+            endPin->setWire(newWire);
         }
 
         QList<QPointF> loadedPath;

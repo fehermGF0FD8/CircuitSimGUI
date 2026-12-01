@@ -19,7 +19,7 @@ class Circuit: public QObject
     Q_OBJECT
 public:
     explicit Circuit(const QString& name, QObject* parent = nullptr);
-    ~Circuit() override = default;
+    ~Circuit() override;
 
     bool isSubcircuit() const;
     bool dependsOn(const Circuit* rCircuitP) const;
@@ -50,6 +50,7 @@ public:
 
 signals:
     void extNodesChanged();
+    void modified();
 
 private:
     static bool isExternalNodeType(NodeType nType);
